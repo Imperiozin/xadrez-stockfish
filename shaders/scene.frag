@@ -55,11 +55,70 @@ struct LocalLight {
     float range;
     float innerCos;
     float outerCos;
+    int shadowIndex;
+    vec3 shadowPosition;
+    float shadowRange;
+    float shadowSoftness;
 };
 uniform int localLightCount;
 uniform LocalLight localLights[MAX_LOCAL_LIGHTS];
 uniform vec3 emissionColor;
 uniform bool texturedEmission;
+uniform sampler2DArrayShadow localShadowMap;
+uniform bool localShadowsEnabled;
+uniform float localShadowNear;
+
+float localShadowTap(vec3 ray, vec3 sampleRay, LocalLight light) {
+    vec3 a = abs(sampleRay);
+    vec2 uv;
+    float face, depth;
+    // As mesmas orientações usadas na passagem de profundidade das seis faces.
+    if (a.x >= a.y && a.x >= a.z) {
+        face = sampleRay.x >= 0.0 ? 0.0 : 1.0;
+        uv = vec2(sampleRay.x >= 0.0 ? -sampleRay.z : sampleRay.z, -sampleRay.y) / a.x;
+        depth = abs(ray.x);
+    } else if (a.y >= a.z) {
+        face = sampleRay.y >= 0.0 ? 2.0 : 3.0;
+        uv = vec2(sampleRay.x, sampleRay.y >= 0.0 ? sampleRay.z : -sampleRay.z) / a.y;
+        depth = abs(ray.y);
+    } else {
+        face = sampleRay.z >= 0.0 ? 4.0 : 5.0;
+        uv = vec2(sampleRay.z >= 0.0 ? sampleRay.x : -sampleRay.x, -sampleRay.y) / a.z;
+        depth = abs(ray.z);
+    }
+    if (depth <= localShadowNear || depth >= light.shadowRange) return 1.0;
+    float projectedDepth = light.shadowRange * (1.0 - localShadowNear / depth)
+                         / (light.shadowRange - localShadowNear);
+    return texture(localShadowMap, vec4(uv * 0.5 + 0.5,
+                   float(light.shadowIndex * 6) + face, projectedDepth));
+}
+
+float localVisibility(LocalLight light, vec3 normal, vec3 direction) {
+    if (!localShadowsEnabled || light.shadowIndex < 0) return 1.0;
+    // Viés em unidades do mundo, evitando a dependência não linear da profundidade perspectiva.
+    float bias = 0.002 + 0.004 * (1.0 - max(dot(normal, direction), 0.0));
+    vec3 ray = worldPosition + normal * bias - light.shadowPosition;
+    float major = max(max(abs(ray.x), abs(ray.y)), abs(ray.z));
+    if (major <= localShadowNear) return 1.0;
+    vec3 unitRay = normalize(ray);
+    vec3 tangent = normalize(cross(unitRay, abs(unitRay.y) < 0.95 ? vec3(0,1,0) : vec3(1,0,0)));
+    vec3 bitangent = cross(unitRay, tangent);
+    float radius = 2.0 * major * light.shadowSoftness / float(textureSize(localShadowMap, 0).x);
+    float visibility = 0.0;
+    // PCF 3 × 3; cada consulta resolve a face para atravessar suas bordas sem cortar a penumbra.
+    float planeDistance = dot(ray, normal);
+    for (int x = -1; x <= 1; ++x) {
+        for (int y = -1; y <= 1; ++y) {
+            vec3 probe = ray + (tangent * float(x) + bitangent * float(y)) * radius;
+            // Interseção com o plano receptor: cada amostra compara a profundidade correta
+            // de uma superfície inclinada, evitando acne sem ampliar artificialmente o viés.
+            float denominator = dot(probe, normal);
+            visibility += abs(denominator) > 0.00001 && planeDistance * denominator > 0.0
+                ? localShadowTap(probe * (planeDistance / denominator), probe, light) : 1.0;
+        }
+    }
+    return visibility / 9.0;
+}
 
 // Uma única resposta de material para todas as fontes (Blinn-Phong).
 vec3 directLighting(vec3 normal, vec3 viewDirection, vec3 lightDirection,
@@ -72,47 +131,7 @@ vec3 directLighting(vec3 normal, vec3 viewDirection, vec3 lightDirection,
         + vec3(woodMaterial ? woodSpecularStrength : specularStrength) * specular);
 }
 
-uniform sampler2DArrayShadow localShadowMap;
-uniform bool localShadowsEnabled;
-
-float localVisibility(int index, LocalLight light, vec3 normal) {
-    if (!localShadowsEnabled) return 1.0;
-    vec3 ray = worldPosition + normal * 0.01 - light.position;
-    vec3 magnitude = abs(ray);
-    float major;
-    vec2 uv;
-    int face;
-    // Same face orientations as the six depth views on the CPU.
-    if (magnitude.x >= magnitude.y && magnitude.x >= magnitude.z) {
-        major = magnitude.x;
-        face = ray.x >= 0.0 ? 0 : 1;
-        uv = vec2(ray.x >= 0.0 ? -ray.z : ray.z, -ray.y);
-    } else if (magnitude.y >= magnitude.z) {
-        major = magnitude.y;
-        face = ray.y >= 0.0 ? 2 : 3;
-        uv = vec2(ray.x, ray.y >= 0.0 ? ray.z : -ray.z);
-    } else {
-        major = magnitude.z;
-        face = ray.z >= 0.0 ? 4 : 5;
-        uv = vec2(ray.z >= 0.0 ? ray.x : -ray.x, -ray.y);
-    }
-    float nearPlane = min(0.05, light.range * 0.01);
-    if (major <= nearPlane) return 1.0;
-    uv = uv / major * 0.5 + 0.5;
-    float slope = 1.0 - max(dot(normal, normalize(-ray)), 0.0);
-    float distance = max(nearPlane, major - max(0.008, 0.025 * slope));
-    float reference = light.range / (light.range - nearPlane)
-        - light.range * nearPlane / ((light.range - nearPlane) * distance);
-    vec2 texel = 1.0 / vec2(textureSize(localShadowMap, 0).xy);
-    float visibility = 0.0;
-    for (int x = -1; x <= 1; ++x)
-        for (int y = -1; y <= 1; ++y)
-            visibility += texture(localShadowMap,
-                vec4(uv + vec2(x, y) * texel, float(index * 6 + face), reference));
-    return visibility / 9.0;
-}
-
-vec3 localLighting(int index, LocalLight light, vec3 normal, vec3 viewDirection, vec3 materialColor) {
+vec3 localLighting(LocalLight light, vec3 normal, vec3 viewDirection, vec3 materialColor) {
     vec3 offset = light.position - worldPosition;
     float distanceSquared = dot(offset, offset);
     float relativeDistance = sqrt(distanceSquared) / light.range;
@@ -129,11 +148,10 @@ vec3 localLighting(int index, LocalLight light, vec3 normal, vec3 viewDirection,
             ? smoothstep(light.outerCos, light.innerCos, angleCos)
             : step(light.outerCos, angleCos);
     }
-    // Back-facing surfaces and points outside the cone contribute no direct light.
-    // Skip the nine depth lookups without changing the resulting color.
-    if (dot(normal, direction) <= 0.0 || attenuation <= 0.0) return vec3(0.0);
+    if (attenuation <= 0.0 || dot(normal, direction) <= 0.0) return vec3(0.0);
+    float visibility = localVisibility(light, normal, direction);
     return directLighting(normal, viewDirection, direction, materialColor,
-                          light.color * light.intensity * attenuation * localVisibility(index, light, normal));
+                          light.color * light.intensity * attenuation * visibility);
 }
 
 float shadowAmount(vec3 normal, vec3 lightDirection, vec4 lightSpace,
@@ -168,9 +186,16 @@ float rulingCoverage(float distanceToLine, float footprint) {
 }
 
 void main() {
+    vec3 eyeOffset = eye - worldPosition;
+    float fog = 1.0 - exp(-fogDensity * dot(eyeOffset, eyeOffset));
+    // A chama é emissiva: ignora a normal e as sombras recebidas, inclusive as da própria vela.
+    if (texturedEmission) {
+        vec4 flame = texture(modelTexture, modelUv);
+        pixel = vec4(flame.rgb * color * emissionColor * (1.0 - fog), flame.a);
+        return;
+    }
     vec3 normal = normalize(worldNormal);
     vec3 lightDirection = normalize(lightPosition - worldPosition);
-    vec3 eyeOffset = eye - worldPosition;
     vec3 viewDirection = normalize(eyeOffset);
     float visibility = 1.0 - shadowAmount(normal, lightDirection, lightSpacePosition, shadowMap, shadowsEnabled);
     vec3 materialColor = color;
@@ -221,17 +246,9 @@ void main() {
     }
 
     for (int i = 0; i < localLightCount; ++i)
-        litColor += localLighting(i, localLights[i], normal, viewDirection, materialColor);
+        litColor += localLighting(localLights[i], normal, viewDirection, materialColor);
     litColor += emissionColor;
 
     // A névoa aumenta com o quadrado da distância até a câmera.
-    float distanceSquared = dot(eyeOffset, eyeOffset);
-    float fog = 1.0 - exp(-fogDensity * distanceSquared);
-    // Nas chamas, o preto da textura permanece transparente na composição aditiva.
-    if (texturedEmission) {
-        vec4 flame = texture(modelTexture, modelUv);
-        pixel = vec4(flame.rgb * color * emissionColor * (1.0 - fog), flame.a);
-    } else {
-        pixel = vec4(mix(litColor, fogColor, fog), 1.0);
-    }
+    pixel = vec4(mix(litColor, fogColor, fog), 1.0);
 }

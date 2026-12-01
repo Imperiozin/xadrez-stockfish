@@ -76,7 +76,7 @@ Scenario Scenario::load(const std::string &file) {
             else if (key == "lightningStrength") values >> scene.lightningStrength;
             else if (key == "clearLocalLights") scene.localLights.clear();
             else if (key == "pointLight" || key == "spotLight" || key == "candleLight") {
-                Light light;
+                Light light = key == "candleLight" ? Light::candle({}) : Light{};
                 vector(light.position);
                 if (key == "spotLight") {
                     light.type = Light::Type::Spot;
@@ -85,7 +85,12 @@ Scenario Scenario::load(const std::string &file) {
                 vector(light.color);
                 values >> light.intensity >> light.range;
                 if (key == "spotLight") values >> light.innerAngle >> light.outerAngle;
-                if (key == "candleLight") values >> light.flickerAmount >> light.flickerSpeed;
+                if (key == "candleLight") {
+                    values >> light.flickerAmount >> light.flickerSpeed;
+                    light.colorMin = {light.color.x, light.color.y * (.52f / .55f), light.color.z * (.16f / .18f)};
+                    light.colorMax = {light.color.x, light.color.y * (.58f / .55f), light.color.z * (.20f / .18f)};
+                }
+                light.seed = static_cast<std::uint32_t>(scene.localLights.size()) + 1;
                 light.flickerPhase = float(scene.localLights.size()) * 2.39996f;
                 if (values) {
                     try {

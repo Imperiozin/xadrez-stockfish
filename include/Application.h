@@ -6,6 +6,7 @@
 #include "Table.h"
 #include "Notepad.h"
 #include "Pet.h"
+#include "LocalShadows.h"
 #include "jogo.hpp"
 #include <GLFW/glfw3.h>
 #include <future>
@@ -22,19 +23,13 @@ class Application {
     std::unique_ptr<Shader> shader;
     std::unique_ptr<Shader> depthShader;
     std::unique_ptr<Skybox> skybox;
+    std::unique_ptr<LocalShadows> localShadows;
     GLuint shadowFramebuffer = 0, shadowMap = 0;
     GLuint secondaryShadowFramebuffer = 0, secondaryShadowMap = 0;
-    GLuint localShadowFramebuffer = 0, localShadowMap = 0;
-    static constexpr int localShadowResolution = 512;
-    int localShadowCount = 0;
-    std::vector<Light> localShadowLights;
-    GLuint localStaticShadowMap = 0, localStaticShadowFramebuffer = 0;
-    std::string localShadowState, localStaticShadowState;
     std::string primaryShadowState, secondaryShadowState;
     std::string shadowGeometryState() const;
     std::string staticShadowGeometryState() const;
     void drawDynamicShadowScene(Shader &sceneShader);
-    void renderLocalShadows();
     static constexpr int shadowResolution = 8192;
     void initializeShadows(bool secondary = false);
     void drawScene(Shader &sceneShader);

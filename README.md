@@ -181,7 +181,7 @@ Para criar um cenário, copie um arquivo numerado, ajuste os valores e compile n
 
 Os caminhos de cenário são relativos à pasta do executável; caminhos absolutos também são aceitos. Para experimentar sem recompilar, edite a cópia na pasta de saída e reabra o jogo. A próxima compilação sobrescreve essa cópia.
 
-A descrição de cada parâmetro está em [assets/scenarios/README.md](assets/scenarios/README.md). Os shaders ficam em `shaders/`: a cena usa iluminação Blinn–Phong, madeira procedural e sombras com mapa principal de 8192 × 8192, mapa adicional de 4096 × 4096 para o sol vermelho e suavização PCF 3 × 3.
+A descrição de cada parâmetro está em [assets/scenarios/README.md](assets/scenarios/README.md). Os shaders ficam em `shaders/`: a cena usa iluminação Blinn–Phong, madeira procedural e sombras com mapa principal de 8192 × 8192, mapa adicional de 4096 × 4096 para o sol vermelho e suavização PCF 3 × 3. As velas têm oscilações independentes de intensidade (até ±7%), cor quente e posição com amplitude ajustável, além de sombras locais em seis faces de 512 × 512 por fonte, com suavidade variável. Os ajustes individuais e os limites de atualização estão documentados na seção de luzes locais.
 
 ## Pets e avaliação dos lances
 
@@ -279,6 +279,14 @@ O código próprio está sob a [licença MIT](LICENSE). As dependências mantêm
 - Stockfish: GPLv3, com fontes e `Copying.txt` em cada pacote de `vendor/stockfish/`.
 
 ### Movimentar o candelabro
+
+No bloco de notas, o slider **Candelabro**, abaixo do controle do pet, tem
+quatro posições: **0 — Sem**, **1 — Pequeno**, **2 — Médio** e **3 — Grande**.
+Clique no ponto desejado ou arraste o marcador para selecionar. Cada tamanho
+usa seu próprio modelo e texturas; o tamanho inicial é o grande. A troca
+preserva a posição e atualiza chamas, iluminação e sombras.
+Na posição **0**, o candelabro fica oculto e o braço é desativado; o controle
+do braço e o atalho **L** ficam indisponíveis até selecionar outro tamanho.
 
 Pressione **L** ou selecione **Habilitar braço (L)** no bloco de notas para
 mostrar um braço com dois cilindros e uma mão esférica segurando a haste.

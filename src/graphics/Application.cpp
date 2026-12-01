@@ -51,10 +51,7 @@ Application::~Application() {
     shader.reset();
     depthShader.reset();
     skybox.reset();
-    if (localStaticShadowMap) glDeleteTextures(1, &localStaticShadowMap);
-    if (localStaticShadowFramebuffer) glDeleteFramebuffers(1, &localStaticShadowFramebuffer);
-    if (localShadowMap) glDeleteTextures(1, &localShadowMap);
-    if (localShadowFramebuffer) glDeleteFramebuffers(1, &localShadowFramebuffer);
+    localShadows.reset();
     if (shadowMap) glDeleteTextures(1, &shadowMap);
     if (shadowFramebuffer) glDeleteFramebuffers(1, &shadowFramebuffer);
     if (secondaryShadowMap) glDeleteTextures(1, &secondaryShadowMap);
@@ -126,8 +123,17 @@ void Application::drawNotepadInterface(float dt) {
     if (!notepad) return;
     updateNotepadPointer(mouseX, mouseY);
     const auto action = notepad->renderInterface(dt, interfaceDifficulty,
-        pending.valid() || finished || !promotionPrefix.empty(), petEnabled, movingCandelabrum);
-    if (action.toggleCandelabrum) toggleCandelabrumMode();
+        pending.valid() || finished || !promotionPrefix.empty(), petEnabled,
+        candelabrum ? candelabrum->size() : 0, movingCandelabrum);
+    if (action.changeCandelabrumSize && candelabrum) {
+        try {
+            candelabrum->setSize(action.candelabrumSize);
+            if (candelabrum->size() == 0) movingCandelabrum = false;
+        } catch (const std::exception &e) {
+            status = std::string("Erro ao alterar o tamanho do candelabro: ") + e.what();
+        }
+    }
+    if (action.toggleCandelabrumArm) toggleCandelabrumMode();
     if (action.togglePet) petEnabled = !petEnabled;
     if (action.close) glfwSetWindowShouldClose(window, GLFW_TRUE);
     if (action.changeDifficulty) setDifficulty(action.difficulty);
@@ -374,8 +380,13 @@ void Application::render() {
         renderGlobalShadow(secondaryShadowFramebuffer, shadowResolution / 2, secondaryProjection,
                            frameScenario.secondaryLightPosition, secondaryShadowState);
     }
-    renderLocalShadows();
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+    if (!localShadows) localShadows = std::make_unique<LocalShadows>();
+    localShadows->update(frameScenario.localLights, scenarioSeconds,
+                        staticShadowGeometryState(), geometry,
+                        [this](Shader &depth) { table->draw(depth, Mat4::identity()); },
+                        [this](Shader &depth) { drawDynamicShadowScene(depth); });
 
     // Segunda passagem: iluminação com consulta ao mapa de sombras.
     glViewport(0, 0, width, height);
@@ -383,7 +394,7 @@ void Application::render() {
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     shader->use(perspective(float(width) / height) * lookAt(eye(), cameraTarget), eye());
     shader->lighting(frameScenario);
-    shader->localShadows(localShadowMap);
+    shader->localShadows(localShadows->depthTexture());
     shader->shadows(lightViewProjection, lightPosition, shadowMap);
     if (secondaryShadows) shader->shadows(secondaryProjection, frameScenario.secondaryLightPosition, secondaryShadowMap, true);
     drawScene(*shader);
@@ -691,7 +702,7 @@ std::unique_ptr<Pet> Application::makePet(const Scenario &scene) {
 }
 
 void Application::toggleCandelabrumMode() {
-    if (!candelabrum) return;
+    if (!candelabrum || candelabrum->size() == 0) return;
     movingCandelabrum = !movingCandelabrum;
     if (movingCandelabrum) cancelSelection();
 }
@@ -723,7 +734,7 @@ void Application::drawCandelabrumArm(Shader &sceneShader) {
     const Vec3 forward = normalized(cameraTarget - cameraEye);
     const Vec3 right = normalized(cross(forward, {0, 1, 0}));
     const Vec3 up = cross(right, forward);
-    const Vec3 hand = transformPoint(candelabrum->model(table->model(parent)), {0, 1.35f, 0});
+    const Vec3 hand = transformPoint(candelabrum->model(table->model(parent)), candelabrum->gripPosition());
     // Camera-relative shoulder: the arm enters from the lower-right corner of the POV.
     const Vec3 shoulder = cameraEye + forward * 1.8f + right * .8f - up * 1.0f;
     const Vec3 elbow = shoulder + (hand - shoulder) * .45f + right * .75f - up * .45f;
@@ -757,7 +768,9 @@ std::string Application::staticShadowGeometryState() const {
     };
     const auto identity = Mat4::identity();
     appendModel(table.get(), identity);
-    appendModel(candelabrum, table->model(identity));
+    const int candelabrumSize = candelabrum ? candelabrum->size() : 0;
+    state.append(reinterpret_cast<const char *>(&candelabrumSize), sizeof(candelabrumSize));
+    if (candelabrumSize != 0) appendModel(candelabrum, table->model(identity));
     appendModel(notepad, table->model(identity));
     return state;
 }
@@ -793,99 +806,4 @@ void Application::drawDynamicShadowScene(Shader &sceneShader) {
     board->draw(sceneShader, identity);
     if (petEnabled) pet->draw(sceneShader, table->model(identity));
     if (movingCandelabrum) drawCandelabrumArm(sceneShader);
-}
-
-void Application::renderLocalShadows() {
-    std::vector<Light> active;
-    for (const auto &light : frameScenario.localLights) {
-        if (!light.enabled) continue;
-        light.validate();
-        active.push_back(light);
-    }
-    require(active.size() <= Light::maxCount, "Too many local lights for shadow maps");
-    const int count = static_cast<int>(active.size());
-    if (!count) return;
-    const auto geometry = shadowGeometryState();
-    const auto staticGeometry = staticShadowGeometryState();
-    const bool reallocate = count != localShadowCount;
-    const bool dynamicChanged = geometry != localShadowState;
-    const bool staticChanged = reallocate || staticGeometry != localStaticShadowState;
-    std::vector<bool> dirty(count), staticDirty(count);
-    bool anyDirty = false;
-    for (int i = 0; i < count; ++i) {
-        bool sourceChanged = reallocate || i >= static_cast<int>(localShadowLights.size());
-        if (!sourceChanged) {
-            const auto delta = active[i].position - localShadowLights[i].position;
-            sourceChanged = dot(delta, delta) != 0 || active[i].range != localShadowLights[i].range;
-        }
-        staticDirty[i] = staticChanged || sourceChanged;
-        dirty[i] = staticDirty[i] || dynamicChanged;
-        anyDirty = anyDirty || dirty[i];
-    }
-    if (!anyDirty) return;
-
-    glActiveTexture(GL_TEXTURE5);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
-    if (!localShadowMap) {
-        glGenTextures(1, &localShadowMap);
-        glGenFramebuffers(1, &localShadowFramebuffer);
-        glGenTextures(1, &localStaticShadowMap);
-        glGenFramebuffers(1, &localStaticShadowFramebuffer);
-    }
-    if (reallocate) {
-        for (auto map : {localShadowMap, localStaticShadowMap}) {
-            glBindTexture(GL_TEXTURE_2D_ARRAY, map);
-            glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH_COMPONENT24,
-                localShadowResolution, localShadowResolution, count * 6, 0,
-                GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
-            glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
-            glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
-        }
-        glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
-        localShadowCount = count;
-    }
-    glActiveTexture(GL_TEXTURE0);
-    glViewport(0, 0, localShadowResolution, localShadowResolution);
-    const Vec3 directions[] = {{1,0,0}, {-1,0,0}, {0,1,0}, {0,-1,0}, {0,0,1}, {0,0,-1}};
-    const Vec3 ups[] = {{0,-1,0}, {0,-1,0}, {0,0,1}, {0,0,-1}, {0,-1,0}, {0,-1,0}};
-    auto attach = [&](GLenum target, GLuint framebuffer, GLuint map, int layer) {
-        glBindFramebuffer(target, framebuffer);
-        glFramebufferTextureLayer(target, GL_DEPTH_ATTACHMENT, map, 0, layer);
-        if (target != GL_READ_FRAMEBUFFER) glDrawBuffer(GL_NONE);
-        if (target != GL_DRAW_FRAMEBUFFER) glReadBuffer(GL_NONE);
-        require(glCheckFramebufferStatus(target) == GL_FRAMEBUFFER_COMPLETE,
-            "Failed to create local light shadow framebuffer");
-    };
-    for (int i = 0; i < count; ++i) {
-        if (!dirty[i]) continue;
-        const auto &light = active[i];
-        const float farPlane = light.range;
-        const float nearPlane = std::min(.05f, farPlane * .01f);
-        Mat4 projection{};
-        projection.v[0] = projection.v[5] = 1;
-        projection.v[10] = -(farPlane + nearPlane) / (farPlane - nearPlane);
-        projection.v[11] = -1;
-        projection.v[14] = -2 * farPlane * nearPlane / (farPlane - nearPlane);
-        for (int face = 0; face < 6; ++face) {
-            const int layer = i * 6 + face;
-            depthShader->use(projection * lookAt(light.position, light.position + directions[face], ups[face]), light.position);
-            if (staticDirty[i]) {
-                attach(GL_FRAMEBUFFER, localStaticShadowFramebuffer, localStaticShadowMap, layer);
-                glClear(GL_DEPTH_BUFFER_BIT);
-                table->draw(*depthShader, Mat4::identity());
-            }
-            attach(GL_READ_FRAMEBUFFER, localStaticShadowFramebuffer, localStaticShadowMap, layer);
-            attach(GL_DRAW_FRAMEBUFFER, localShadowFramebuffer, localShadowMap, layer);
-            glBlitFramebuffer(0, 0, localShadowResolution, localShadowResolution,
-                0, 0, localShadowResolution, localShadowResolution, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
-            drawDynamicShadowScene(*depthShader);
-        }
-    }
-    localShadowLights = std::move(active);
-    localShadowState = geometry;
-    localStaticShadowState = staticGeometry;
 }

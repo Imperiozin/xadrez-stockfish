@@ -37,21 +37,25 @@ GLuint compile(GLenum type, const arquivos::path &path) {
 }
 } // namespace
 
-Shader::Shader(const char *vertexFile, const char *fragmentFile) {
+Shader::Shader(const char *vertexFile, const char *fragmentFile, const char *geometryFile) {
     const auto shaderDirectory = pastaDoExecutavel() / "shaders";
-    GLuint vs = compile(GL_VERTEX_SHADER, shaderDirectory / vertexFile), fs = 0;
+    GLuint vs = compile(GL_VERTEX_SHADER, shaderDirectory / vertexFile), fs = 0, gs = 0;
     try {
         fs = compile(GL_FRAGMENT_SHADER, shaderDirectory / fragmentFile);
+        if (geometryFile) gs = compile(GL_GEOMETRY_SHADER, shaderDirectory / geometryFile);
     } catch (...) {
         glDeleteShader(vs);
+        if (fs) glDeleteShader(fs);
         throw;
     }
     id = glCreateProgram();
     glAttachShader(id, vs);
     glAttachShader(id, fs);
+    if (gs) glAttachShader(id, gs);
     glLinkProgram(id);
     glDeleteShader(vs);
     glDeleteShader(fs);
+    if (gs) glDeleteShader(gs);
     GLint ok;
     glGetProgramiv(id, GL_LINK_STATUS, &ok);
     if (!ok) {
@@ -61,13 +65,16 @@ Shader::Shader(const char *vertexFile, const char *fragmentFile) {
         throw std::runtime_error(log);
     }
     localLightCountLocation = glGetUniformLocation(id, "localLightCount");
+    pointShadowFacesLocation = glGetUniformLocation(id, "pointShadowFaces[0]");
+    pointShadowLayerLocation = glGetUniformLocation(id, "pointShadowLayer");
     if (localLightCountLocation >= 0) {
         for (std::size_t i = 0; i < Light::maxCount; ++i) {
             const auto prefix = "localLights[" + std::to_string(i) + "].";
             auto location = [&](const char *field) { return glGetUniformLocation(id, (prefix + field).c_str()); };
             lightUniforms[i] = {location("type"), location("position"), location("direction"),
                 location("color"), location("intensity"), location("range"),
-                location("innerCos"), location("outerCos")};
+                location("innerCos"), location("outerCos"), location("shadowIndex"),
+                location("shadowPosition"), location("shadowRange"), location("shadowSoftness")};
         }
     }
 }
@@ -86,9 +93,10 @@ void Shader::use(const Mat4 &vp, Vec3 eye) {
     glUniform1i(glGetUniformLocation(id, "shadowsEnabled"), GL_FALSE);
     glUniform1i(glGetUniformLocation(id, "secondaryShadowsEnabled"), GL_FALSE);
     glUniform1i(glGetUniformLocation(id, "localShadowsEnabled"), GL_FALSE);
-    glUniform1i(glGetUniformLocation(id, "localShadowMap"), 5);
     // Samplers of different types must use different units even in inactive branches.
     glUniform1i(glGetUniformLocation(id, "secondaryShadowMap"), 2);
+    glUniform1i(glGetUniformLocation(id, "localShadowMap"), 5);
+    glUniform1i(glGetUniformLocation(id, "localShadowsEnabled"), GL_FALSE);
     glUniform1i(glGetUniformLocation(id, "pageTexture"), 1);
     glUniform1i(glGetUniformLocation(id, "pageSurface"), 4);
     glUniform1i(glGetUniformLocation(id, "modelTexture"), 3);
@@ -120,6 +128,7 @@ void Shader::lighting(const Scenario &scene) {
     scalar("shadowBias", scene.shadowBias);
     scalar("shadowMinBias", scene.shadowMinBias);
     scalar("shadowNormalOffset", scene.shadowNormalOffset);
+    scalar("localShadowNear", Light::shadowNear);
     localLights(scene.localLights);
 }
 
@@ -145,8 +154,24 @@ void Shader::localLights(const std::vector<Light> &lights) {
         glUniform1f(u.range, light.range);
         glUniform1f(u.innerCos, std::cos(light.innerAngle * radians));
         glUniform1f(u.outerCos, std::cos(light.outerAngle * radians));
+        glUniform1i(u.shadowIndex, light.shadowIndex);
+        glUniform3f(u.shadowPosition, light.shadowPosition.x, light.shadowPosition.y, light.shadowPosition.z);
+        glUniform1f(u.shadowRange, light.shadowRange);
+        glUniform1f(u.shadowSoftness, light.shadowSoftness);
     }
     glUniform1i(localLightCountLocation, static_cast<GLint>(index));
+}
+
+void Shader::localShadows(GLuint depthMap) {
+    glUniform1i(glGetUniformLocation(id, "localShadowsEnabled"), depthMap != 0);
+    glActiveTexture(GL_TEXTURE5);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, depthMap);
+    glActiveTexture(GL_TEXTURE0);
+}
+
+void Shader::pointShadowFaces(const std::array<Mat4, 6> &faces, int firstLayer) {
+    glUniformMatrix4fv(pointShadowFacesLocation, 6, GL_FALSE, faces.front().v);
+    glUniform1i(pointShadowLayerLocation, firstLayer);
 }
 
 void Shader::environment(const Scenario &scene) {
@@ -211,13 +236,5 @@ void Shader::shadows(const Mat4 &lightViewProjection, Vec3 lightPosition, GLuint
     glUniform1i(glGetUniformLocation(id, secondary ? "secondaryShadowMap" : "shadowMap"), secondary ? 2 : 0);
     glActiveTexture(secondary ? GL_TEXTURE2 : GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, depthMap);
-    glActiveTexture(GL_TEXTURE0);
-}
-
-void Shader::localShadows(GLuint depthArray) {
-    glUniform1i(glGetUniformLocation(id, "localShadowsEnabled"), depthArray != 0);
-    glUniform1i(glGetUniformLocation(id, "localShadowMap"), 5);
-    glActiveTexture(GL_TEXTURE5);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, depthArray);
     glActiveTexture(GL_TEXTURE0);
 }

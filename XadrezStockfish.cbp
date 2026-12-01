@@ -310,6 +310,8 @@
         <Unit filename="include/King.h" />
         <Unit filename="include/Knight.h" />
         <Unit filename="include/Light.h" />
+        <Unit filename="include/LocalShadows.h" />
+        <Unit filename="src/graphics/LocalShadows.cpp" />
         <Unit filename="include/Candelabrum.h" />
         <Unit filename="src/graphics/Candelabrum.cpp" />
         <Unit filename="include/Math3D.h" />
@@ -322,6 +324,7 @@
         <Unit filename="include/Shader.h" />
         <Unit filename="shaders/scene.vert" />
         <Unit filename="shaders/scene.frag" />
+        <Unit filename="shaders/local_shadow.geom" />
         <Option makefile_is_custom="1" />
     </Project>
 </CodeBlocks_project_file>

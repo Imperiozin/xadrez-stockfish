@@ -127,7 +127,7 @@ spotLight -5 4 3  0.6 -1 -0.4  1 0.95 0.85  25 16  15 25
 
 # Vela: posição XYZ, cor RGB, intensidade, alcance,
 # amplitude da oscilação (0 a 1) e velocidade (> 0).
-candleLight 5 0.8 -4  1 0.55 0.18  3 6  0.25 8
+candleLight 5 0.8 -4  1 0.55 0.18  3 6  0.07 3
 ```
 
 Posição e alcance usam as unidades do mundo. A intensidade é um multiplicador
@@ -138,16 +138,63 @@ não precisa estar normalizada. Os semiângulos devem satisfazer
 `0 <= interno < externo < 90`; entre eles, a borda do cone é suavizada.
 
 Na vela, a intensidade varia suavemente entre `intensidade × (1 - amplitude)` e
-`intensidade × (1 + amplitude)`, com alvos pseudoaleatórios interpolados ao longo
+`intensidade × (1 + amplitude)`, com ruído Perlin unidimensional ao longo
 do tempo. A intensidade configurada é o valor base; os picos podem ultrapassá-la.
 Amplitude zero desativa a oscilação. Posição e fase diferenciam cada fonte,
 independentemente da taxa de quadros.
 
-No candelabro, cada pavio usa amplitude `0.30` e velocidade entre `2` e `3.5`.
-Uma variação compartilhada de amplitude `0.15` e velocidade `0.6` simula correntes
-de ar suaves. A sequência é sorteada a cada execução, e o brilho visível do fogo
-acompanha a intensidade total das luzes.
+No candelabro, cada pavio usa amplitude `0.07` (até ±7%) e velocidade entre `2`
+e `3.5`, sem multiplicador coletivo de intensidade. A combinação de duas bandas
+de ruído Perlin com curva quíntica produz variação contínua, sem sorteios
+por quadro. Cada pavio recebe uma seed na criação; fixá-la permite reproduzir
+a mesma animação. A cor varia discretamente entre laranja e amarelo, aproximando-se
+do amarelo quando a intensidade aumenta. A chama visível acompanha a intensidade
+e a cor de sua própria fonte, mantendo sua geometria fixa no pavio. O deslocamento
+é aplicado somente à fonte luminosa, movimentando as sombras sem fazer o fogo flutuar.
 Valores inválidos e excesso de luzes geram erros com indicação do arquivo e linha.
+
+### Ajustes da chama e das sombras
+
+Os padrões estão em `Light::candle`, em `include/Light.h`. Cada elemento do vetor
+público `Candelabrum::lights` pode ser ajustado individualmente antes de
+`Table::addProp`, na inicialização de `src/graphics/Application.cpp`:
+
+```cpp
+auto &vela = candelabrum->lights.at(0);
+vela.intensity = 6.f;
+vela.flickerAmount = .07f;
+vela.flickerSpeed = 3.f;
+vela.movementAmount = .0005f * Light::unitsPerMeter;
+vela.movementSpeed = 1.4f;
+vela.colorMin = {1, .52f, .16f};
+vela.colorMax = {1, .58f, .20f};
+vela.shadowSoftness = 1.f;
+vela.shadowSoftnessVariation = .08f;
+vela.seed = 12345u; // Use um valor diferente para cada pavio.
+```
+
+| Campo | Efeito |
+| --- | --- |
+| `intensity` | Intensidade base; o candelabro mantém `6`, com alcance `14`. |
+| `flickerAmount`, `flickerSpeed` | Amplitude relativa e velocidade da intensidade. Amplitude zero fixa a intensidade. |
+| `movementAmount`, `movementSpeed` | Deslocamento máximo em unidades do mundo e sua velocidade. Amplitude zero fixa a posição. |
+| `colorMin`, `colorMax` | RGB nos extremos de menor e maior energia; valores iguais fixam a cor. |
+| `shadowSoftness` | Raio base do PCF em texels; zero mantém apenas a filtragem linear da comparação. |
+| `shadowSoftnessVariation` | Variação relativa e contínua do raio do PCF; zero fixa a suavidade. |
+| `seed`, `flickerPhase` | Sequência individual e fase adicional, independentes da taxa de quadros. |
+| `castsShadow` | Ativa as sombras próprias dessa luz; habilitado por padrão nas fontes locais. |
+
+A cena não possuía escala física declarada. Para calibrar esse efeito, adotou-se
+`Light::unitsPerMeter = 20`: uma unidade equivale a 5 cm e um deslocamento
+de `0.01` unidade equivale a 0,5 mm. O padrão é ajustado em `Light::candle`.
+A amplitude é limitada pelo comprimento do
+vetor, com menor movimento vertical, e não aumenta ao escalar o objeto pai.
+A posição de repouso continua acompanhando a transformação do objeto.
+
+`candleLight` nos arquivos `.cfg` mantém o formato anterior: RGB fornece o centro
+da variação quente; intensidade, alcance, amplitude e velocidade são explícitos.
+Os demais ajustes usam os padrões de `Light::candle`; para personalização
+individual completa, configure os campos em C++.
 
 ### Vincular uma luz a um objeto em C++
 
@@ -176,7 +223,28 @@ desenhar sua malha, chame `shader.emission({1, .55f, .18f})`. Essa emissão se s
 Ela representa o brilho da superfície; a fonte `Light` ilumina o entorno.
 Não há efeito de halo ou bloom.
 
-As sombras dos sóis e relâmpagos continuam funcionando. As luzes locais desta
-implementação **não projetam sombras próprias** e sua contribuição atravessa
-obstáculos; sombras locais exigem mapas adicionais (cubemaps para luzes pontuais).
-Elas também não alteram a skybox nem produzem feixes volumétricos na névoa.
+As sombras dos sóis e relâmpagos continuam funcionando. As velas projetam sombras
+omnidirecionais em seis faces por luz, usando a mesma passagem de profundidade
+existente e um único `sampler2DArrayShadow` do OpenGL 3.3. O geometry shader
+`shaders/local_shadow.geom` distribui uma submissão da cena entre as seis faces,
+reutilizando `shadow.vert` e `shadow.frag`. O PCF 3 × 3 varia
+suavemente, sem distorcer o mapa; o movimento das sombras vem da posição da fonte.
+Cada amostra considera a inclinação do plano receptor para evitar acne em
+superfícies rasantes, e as consultas atravessam as bordas entre faces.
+As normais do fogo não afetam sua emissão: as chamas são desenhadas apenas na
+passagem transparente, sem escrever profundidade nem projetar sombras. O corpo
+da vela e o suporte continuam ocultando luz normalmente.
+
+`include/LocalShadows.h` define resolução de `512 × 512` por face e limite de
+atualização de `30 Hz`. As camadas são alocadas apenas para fontes com sombras;
+cor, energia e suavidade são atualizadas a cada quadro sem renderizar novamente
+a profundidade. Entre atualizações, a consulta usa a posição que gerou cada
+mapa. O limite de atualização também contempla o movimento das peças e do mascote.
+O cache diferencia a geometria estática da dinâmica e conserva uma base de
+profundidade para a mesa, o candelabro e o bloco. Mudanças apenas nas peças, no
+mascote ou no braço reutilizam essa base; mudanças na posição da luz ou nos
+modelos estáticos a atualizam. Fontes e geometria imóveis reutilizam o mapa
+completo, mesmo quando a intensidade, a cor ou o PCF variam.
+Luzes pontuais e lanternas também projetam sombras por padrão; `castsShadow = false`
+desativa esse caminho por fonte. As luzes locais não alteram a skybox nem
+produzem feixes volumétricos na névoa.

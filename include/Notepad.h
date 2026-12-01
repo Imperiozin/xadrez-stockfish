@@ -30,13 +30,16 @@ class Notepad : public Object {
     };
     struct Action {
         int difficulty = 0;
-        bool changeDifficulty = false, newGame = false, togglePet = false, toggleCandelabrum = false, close = false;
+        int candelabrumSize = 3;
+        bool changeDifficulty = false, newGame = false, togglePet = false, changeCandelabrumSize = false;
+        bool toggleCandelabrumArm = false, close = false;
     };
 
     Notepad();
     ~Notepad() override;
     void initializeInterface();
-    Action renderInterface(float dt, int difficulty, bool disabled, bool petEnabled, bool movingCandelabrum);
+    Action renderInterface(float dt, int difficulty, bool disabled, bool petEnabled,
+                           int candelabrumSize, bool movingCandelabrum);
     void pointer(const Hit &hit, bool enabled);
     void mouseButton(bool down);
     void focus(bool focused);

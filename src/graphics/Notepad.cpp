@@ -6,7 +6,9 @@
 #include <assimp/config.h>
 #include <assimp/postprocess.h>
 #include <assimp/scene.h>
+#include <algorithm>
 #include <cfloat>
+#include <cmath>
 #include <cstring>
 #include <map>
 #include <stdexcept>
@@ -291,7 +293,8 @@ void Notepad::focus(bool focused) {
     if (!focused) pressed = pointerOnPage = false;
 }
 
-Notepad::Action Notepad::renderInterface(float dt, int difficulty, bool disabled, bool petEnabled, bool movingCandelabrum) {
+Notepad::Action Notepad::renderInterface(float dt, int difficulty, bool disabled, bool petEnabled,
+                                       int candelabrumSize, bool movingCandelabrum) {
     ContextScope scope(context);
     auto &io = ImGui::GetIO();
     io.DeltaTime = std::max(dt, .001f);
@@ -352,8 +355,40 @@ Notepad::Action Notepad::renderInterface(float dt, int difficulty, bool disabled
     action.newGame = rightAlignedButton("Nova partida", 476);
     ImGui::EndDisabled();
     action.togglePet = rightAlignedButton(petEnabled ? "Desabilitar pet" : "Habilitar pet", 552);
-    action.toggleCandelabrum = rightAlignedButton(
-        movingCandelabrum ? "Desabilitar braço (L)" : "Habilitar braço (L)", 628);
+    // Slider discreto desenhado com a mesma tinta dos outros controles do bloco.
+    constexpr float sliderLeft = 68.f, sliderRight = 700.f, sliderY = 742.f;
+    ImGui::SetCursorPos(ImVec2(18, 704));
+    ImGui::InvisibleButton("Tamanho do candelabro", ImVec2(732, 114));
+    const bool sliderHovered = ImGui::IsItemHovered();
+    const bool sliderActive = ImGui::IsItemActive();
+    if (sliderHovered || sliderActive) pointerOnControl = true;
+    if (sliderActive && ImGui::IsMouseDown(ImGuiMouseButton_Left) && ImGui::IsMousePosValid()) {
+        const float fraction = std::clamp((io.MousePos.x - sliderLeft) / (sliderRight - sliderLeft), 0.f, 1.f);
+        const int size = static_cast<int>(std::lround(fraction * 3));
+        action.candelabrumSize = size;
+        action.changeCandelabrumSize = size != candelabrumSize;
+        candelabrumSize = size;
+    }
+    const auto sliderColor = sliderHovered || sliderActive ? blue : ink;
+    const char *sizeLabels[] = {"0: Sem", "1: Pequeno", "2: Médio", "3: Grande"};
+    write(ImVec2(30, 676), ink, "Candelabro", handwritingSize);
+    const auto *sizeLabel = sizeLabels[candelabrumSize];
+    const float labelWidth = ImGui::GetFont()->CalcTextSizeA(64.f, FLT_MAX, 0, sizeLabel).x;
+    write(ImVec2(730.f - labelWidth, 676), sliderColor, sizeLabel, 64.f);
+    draw->AddLine(ImVec2(sliderLeft, sliderY), ImVec2(sliderRight, sliderY), sliderColor, 3);
+    for (int i = 0; i < 4; ++i) {
+        const float x = sliderLeft + (sliderRight - sliderLeft) * (i / 3.f);
+        draw->AddLine(ImVec2(x, sliderY - 12), ImVec2(x, sliderY + 12), sliderColor, 3);
+        const char number[] = {static_cast<char>('0' + i), '\0'};
+        const float numberWidth = ImGui::GetFont()->CalcTextSizeA(54.f, FLT_MAX, 0, number).x;
+        write(ImVec2(x - numberWidth / 2, 802), sliderColor, number, 54.f);
+    }
+    const float knobX = sliderLeft + (sliderRight - sliderLeft) * (candelabrumSize / 3.f);
+    draw->AddCircleFilled(ImVec2(knobX, sliderY), 18, sliderColor, 24);
+    ImGui::BeginDisabled(candelabrumSize == 0);
+    action.toggleCandelabrumArm = rightAlignedButton(
+        movingCandelabrum ? "Desabilitar braço (L)" : "Habilitar braço (L)", 856);
+    ImGui::EndDisabled();
     action.close = rightAlignedButton("Fechar", canvasHeight - 88.f);
     ImGui::End();
     ImGui::Render();
